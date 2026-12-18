@@ -1,0 +1,642 @@
+// Christmas Dinner @ Sea 2026 — table reservation tool
+// Firebase (Identity Toolkit + Firestore REST, no SDK) + static GitHub Pages front end.
+(function(){
+'use strict';
+
+const CFG = window.FIREBASE_CFG || {};
+const ADMIN_EMAILS = (window.ADMIN_EMAILS || []).map(e=>e.toLowerCase().trim());
+const PROJECT = CFG.projectId;
+const API_KEY = CFG.apiKey;
+const IDTOOLKIT = 'https://identitytoolkit.googleapis.com/v1';
+const SECURETOKEN = 'https://securetoken.googleapis.com/v1/token';
+const FIRESTORE = PROJECT ? `https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/(default)/documents` : null;
+const LS_KEY = 'xmassea2026_auth_v1';
+
+const TABLES = JSON.parse(document.getElementById('tableConfig').textContent);
+const PACKAGES = JSON.parse(document.getElementById('packageConfig').textContent);
+const EARLY_BIRD_PCT = 15;
+const CHILD_PCT = 50;
+
+const money = n => (Math.round((n||0)*100)/100).toLocaleString('en-US',{minimumFractionDigits:0,maximumFractionDigits:0});
+const esc = s => String(s??'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const todayStr = () => new Date().toISOString().slice(0,10);
+const $ = id => document.getElementById(id);
+
+let session = null;        // {idToken, refreshToken, expiresAt, email, localId}
+let isAdmin = false;
+let isMember = false;
+let bookings = [];
+let lastSig = '';
+let pollTimer = null;
+let selectedTableId = null;
+let editingId = null;
+
+/* ============================================================
+   Session storage
+   ============================================================ */
+function saveSession(s){ session = s; try{ localStorage.setItem(LS_KEY, JSON.stringify(s)); }catch(e){} }
+function loadSession(){ try{ const raw = localStorage.getItem(LS_KEY); session = raw ? JSON.parse(raw) : null; }catch(e){ session = null; } return session; }
+function clearSession(){ session = null; try{ localStorage.removeItem(LS_KEY); }catch(e){} }
+
+/* ============================================================
+   Identity Toolkit (auth)
+   ============================================================ */
+async function identityCall(path, body){
+  const res = await fetch(`${IDTOOLKIT}/accounts:${path}?key=${API_KEY}`, {
+    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)
+  });
+  const json = await res.json();
+  if(!res.ok){ throw new Error(json.error?.message || ('Request failed ('+res.status+')')); }
+  return json;
+}
+async function signIn(email, password){
+  const r = await identityCall('signInWithPassword', {email, password, returnSecureToken:true});
+  saveSession({ idToken:r.idToken, refreshToken:r.refreshToken, expiresAt: Date.now()+ (Number(r.expiresIn)||3600)*1000, email: r.email, localId:r.localId });
+  return r;
+}
+async function signUp(email, password){
+  const r = await identityCall('signUp', {email, password, returnSecureToken:true});
+  saveSession({ idToken:r.idToken, refreshToken:r.refreshToken, expiresAt: Date.now()+ (Number(r.expiresIn)||3600)*1000, email: r.email, localId:r.localId });
+  return r;
+}
+async function sendReset(email){
+  await identityCall('sendOobCode', {requestType:'PASSWORD_RESET', email});
+}
+async function refreshIdToken(){
+  if(!session?.refreshToken) throw new Error('No refresh token');
+  const res = await fetch(`${SECURETOKEN}?key=${API_KEY}`, {
+    method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body: new URLSearchParams({grant_type:'refresh_token', refresh_token: session.refreshToken})
+  });
+  const json = await res.json();
+  if(!res.ok){ throw new Error(json.error?.message||'Could not refresh session'); }
+  saveSession({ idToken:json.id_token, refreshToken:json.refresh_token, expiresAt: Date.now()+(Number(json.expires_in)||3600)*1000, email: session.email, localId: json.user_id||session.localId });
+  return session;
+}
+function signOut(){ clearSession(); location.reload(); }
+
+/* ============================================================
+   Firestore REST helpers
+   ============================================================ */
+function toFirestoreValue(v){
+  if(v===null||v===undefined) return {nullValue:null};
+  if(typeof v==='number') return Number.isInteger(v) ? {integerValue:String(v)} : {doubleValue:v};
+  return {stringValue:String(v)};
+}
+function toFirestoreFields(obj){
+  const fields = {};
+  Object.keys(obj).forEach(k=>{ fields[k] = toFirestoreValue(obj[k]); });
+  return fields;
+}
+function fromFirestoreValue(v){
+  if(!v) return null;
+  if('integerValue' in v) return Number(v.integerValue);
+  if('doubleValue' in v) return Number(v.doubleValue);
+  if('stringValue' in v) return v.stringValue;
+  if('booleanValue' in v) return v.booleanValue;
+  if('nullValue' in v) return null;
+  if('mapValue' in v) return fromFirestoreFields(v.mapValue.fields||{});
+  return null;
+}
+function fromFirestoreFields(fields){
+  const obj = {};
+  Object.keys(fields||{}).forEach(k=>{ obj[k] = fromFirestoreValue(fields[k]); });
+  return obj;
+}
+function docIdFromName(name){ return name.split('/').pop(); }
+
+async function ensureFreshToken(){
+  if(!session) throw new Error('not-signed-in');
+  if(Date.now() > session.expiresAt - 60000){ await refreshIdToken(); }
+}
+async function fsFetch(path, opts={}, retried){
+  await ensureFreshToken();
+  const url = `${FIRESTORE}/${path}`;
+  const res = await fetch(url, {
+    ...opts,
+    headers:{ 'Content-Type':'application/json', 'Authorization':'Bearer '+session.idToken, ...(opts.headers||{}) }
+  });
+  if(res.status===401 && !retried){
+    await refreshIdToken();
+    return fsFetch(path, opts, true);
+  }
+  return res;
+}
+async function fsGet(path){
+  const res = await fsFetch(path);
+  if(res.status===404) return null;
+  if(!res.ok) throw await fsError(res);
+  return res.json();
+}
+async function fsList(collection){
+  const res = await fsFetch(`${collection}?pageSize=300`);
+  if(res.status===404) return [];
+  if(!res.ok) throw await fsError(res);
+  const json = await res.json();
+  return (json.documents||[]).map(d=>({ id: docIdFromName(d.name), ...fromFirestoreFields(d.fields) }));
+}
+async function fsCreate(collection, data){
+  const res = await fsFetch(collection, { method:'POST', body: JSON.stringify({fields: toFirestoreFields(data)}) });
+  if(!res.ok) throw await fsError(res);
+  const json = await res.json();
+  return docIdFromName(json.name);
+}
+async function fsSet(path, data){
+  const res = await fsFetch(path, { method:'PATCH', body: JSON.stringify({fields: toFirestoreFields(data)}) });
+  if(!res.ok) throw await fsError(res);
+  return res.json();
+}
+async function fsDelete(path){
+  const res = await fsFetch(path, { method:'DELETE' });
+  if(!res.ok && res.status!==404) throw await fsError(res);
+}
+async function fsError(res){
+  let msg = 'Request failed ('+res.status+')';
+  try{ const j = await res.json(); if(j.error?.message) msg = j.error.message; }catch(e){}
+  const err = new Error(msg); err.status = res.status; return err;
+}
+
+/* ============================================================
+   Booking calc (shared with artifact version)
+   ============================================================ */
+function calcBooking(b){
+  const pkg = PACKAGES.find(p=>p.name===b.package) || PACKAGES[0];
+  const price = pkg ? pkg.price : 0;
+  const adults = Number(b.adults)||0;
+  const children = Number(b.children)||0;
+  const pax = adults + children;
+  const gross = adults*price + children*price*(CHILD_PCT/100);
+  const discountPct = Number(b.discount)||0;
+  const discountThb = gross*(discountPct/100);
+  const net = gross - discountThb;
+  const deposit = Number(b.deposit)||0;
+  const balance = net - deposit;
+  return {price, pax, gross, discountThb, net, deposit, balance};
+}
+function tableLabelFor(key){
+  if(!key || key==='NONE') return null;
+  const t = TABLES.find(x=>x.id===key);
+  return t ? t.label : key;
+}
+
+/* ============================================================
+   Membership / admin
+   ============================================================ */
+async function checkMembership(){
+  const email = (session.email||'').toLowerCase();
+  isAdmin = ADMIN_EMAILS.includes(email);
+  if(isAdmin){ isMember = true; return 'ok'; }
+  try{
+    const doc = await fsGet('members/'+encodeURIComponent(email));
+    if(doc){ isMember = true; return 'ok'; }
+  }catch(e){
+    if(e.status===403){ /* not readable -> not a member */ }
+  }
+  isMember = false;
+  // ensure a request exists
+  try{
+    await fsSet('requests/'+encodeURIComponent(email), { email: session.email, requestedAt: Date.now() });
+  }catch(e){ /* ignore */ }
+  return 'pending';
+}
+
+/* ============================================================
+   Data load + polling
+   ============================================================ */
+async function loadBookings(){
+  bookings = await fsList('bookings');
+  renderAll();
+}
+function startPolling(){
+  stopPolling();
+  pollTimer = setInterval(async ()=>{
+    try{
+      const fresh = await fsList('bookings');
+      const sig = JSON.stringify(fresh.map(b=>[b.id,b.name,b.tableKey,b.adults,b.children,b.discount,b.deposit,b.payment]));
+      if(sig!==lastSig){ lastSig = sig; bookings = fresh; renderAll(); }
+    }catch(e){ setStatus('retrying…'); }
+  }, 10000);
+}
+function stopPolling(){ if(pollTimer){ clearInterval(pollTimer); pollTimer=null; } }
+function setStatus(msg){
+  const el = $('statusLine');
+  if(el) el.textContent = msg||'';
+}
+
+/* ============================================================
+   Render: KPI strip
+   ============================================================ */
+function renderKPIs(){
+  let guests=0, gross=0, disc=0, net=0, dep=0;
+  bookings.forEach(b=>{ const c=calcBooking(b); guests+=c.pax; gross+=c.gross; disc+=c.discountThb; net+=c.net; dep+=c.deposit; });
+  const reservedTables = new Set(bookings.map(b=>b.tableKey).filter(t=>t && t!=='NONE')).size;
+  const available = TABLES.length - reservedTables;
+  $('kpiStrip').innerHTML = [
+    ['Bookings', bookings.length],
+    ['Total Guests', guests],
+    ['Gross Sales', '฿'+money(gross)],
+    ['Discounts', '฿'+money(disc)],
+    ['Net Sales', '฿'+money(net)],
+    ['Deposits', '฿'+money(dep)],
+    ['Tables Res./Avail.', reservedTables+' / '+available],
+  ].map(([lbl,val],i)=>`<div class="kpi${i>=2&&i<=4?' gold':''}"><div class="lbl">${esc(lbl)}</div><div class="val">${esc(val)}</div></div>`).join('');
+}
+
+/* ============================================================
+   Render: Table Plan
+   ============================================================ */
+function tableOccupant(tid){ return bookings.find(b=>b.tableKey===tid); }
+function renderPlan(){
+  const wrap = $('planWrap');
+  wrap.querySelectorAll('.hotspot').forEach(n=>n.remove());
+  TABLES.forEach(t=>{
+    const occ = tableOccupant(t.id);
+    const btn = document.createElement('button');
+    btn.type='button';
+    btn.className = 'hotspot' + (occ?' reserved':'') + (selectedTableId===t.id?' selected':'');
+    btn.style.left = t.left+'%';
+    btn.style.top = t.top+'%';
+    btn.textContent = t.label;
+    btn.title = t.section+' · Table '+t.label + (occ? ' — reserved: '+occ.name : ' — available');
+    btn.addEventListener('click', ()=>{ selectedTableId=t.id; renderPlan(); });
+    wrap.appendChild(btn);
+  });
+  renderSidePanel();
+}
+function renderSidePanel(){
+  const panel = $('sidePanel');
+  if(!selectedTableId){
+    panel.innerHTML = '<h3>Select a table</h3><p class="side-empty">Click any table on the floor plan to view or create its reservation.</p>';
+    return;
+  }
+  const t = TABLES.find(x=>x.id===selectedTableId);
+  const occ = tableOccupant(selectedTableId);
+  if(occ){
+    const c = calcBooking(occ);
+    panel.innerHTML = `
+      <h3>Table ${esc(t.label)} <span class="badge rv">Reserved</span></h3>
+      <div class="side-detail"><dl>
+        <dt>Section</dt><dd>${esc(t.section)}</dd>
+        <dt>Guest</dt><dd>${esc(occ.name)}</dd>
+        <dt>Contact</dt><dd>${esc(occ.phone||'—')}</dd>
+        <dt>Package</dt><dd>${esc(occ.package)}</dd>
+        <dt>Pax</dt><dd>${c.pax} (seats ${t.seats})</dd>
+        <dt>Payment</dt><dd>${esc(occ.payment)}</dd>
+        <dt>Balance</dt><dd>฿${money(c.balance)}</dd>
+      </dl></div>
+      <button class="btn block" id="editOccBtn">View / edit booking</button>
+      <button class="btn secondary block" id="freeTableBtn">Unassign table</button>
+    `;
+    $('editOccBtn').onclick = ()=>openModal(occ.id);
+    $('freeTableBtn').onclick = ()=>withBusy(()=>saveBooking({...occ, tableKey:'NONE'}, occ.id));
+  } else {
+    panel.innerHTML = `
+      <h3>Table ${esc(t.label)} <span class="badge av">Available</span></h3>
+      <p class="side-empty">${esc(t.section)} · seats ${t.seats}</p>
+      <button class="btn gold block" id="reserveBtn">Reserve this table</button>
+    `;
+    $('reserveBtn').onclick = ()=>openModal(null, t.id);
+  }
+}
+
+/* ============================================================
+   Render: Register
+   ============================================================ */
+function paymentClass(p){
+  if(p==='Paid in Full') return 'pay-full';
+  if(p==='Deposit Paid') return 'pay-deposit';
+  return 'pay-pending';
+}
+function renderRegister(){
+  const q = ($('searchBox').value||'').toLowerCase().trim();
+  const body = $('registerBody');
+  const foot = $('registerFoot');
+  let rows = bookings.slice().sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
+  if(q){
+    rows = rows.filter(b=>{
+      const tl = tableLabelFor(b.tableKey)||'';
+      return [b.name,b.phone,b.package,b.source,b.remarks,tl].some(v=>String(v||'').toLowerCase().includes(q));
+    });
+  }
+  if(!rows.length){
+    body.innerHTML = `<tr class="empty-row"><td colspan="21">No bookings yet. Click “+ New Booking” to add one.</td></tr>`;
+    foot.innerHTML=''; renderKPIs(); return;
+  }
+  let tGuests=0,tGross=0,tDisc=0,tNet=0,tDep=0,tBal=0,tAdults=0,tChildren=0;
+  body.innerHTML = rows.map((b,i)=>{
+    const c = calcBooking(b);
+    tGuests+=c.pax; tGross+=c.gross; tDisc+=c.discountThb; tNet+=c.net; tDep+=c.deposit; tBal+=c.balance;
+    tAdults += Number(b.adults)||0; tChildren += Number(b.children)||0;
+    const tl = tableLabelFor(b.tableKey);
+    return `<tr data-id="${esc(b.id)}">
+      <td>${i+1}</td><td>${esc(b.name)}</td><td>${esc(b.phone||'—')}</td><td>${esc(b.date||'—')}</td>
+      <td>${esc(b.package)}</td><td>${Number(b.adults)||0}</td><td>${Number(b.children)||0}</td><td>${c.pax}</td>
+      <td>${b.earlybird==='yes'?'Yes':'No'}</td><td>฿${money(c.price)}</td><td>${Number(b.discount)||0}%</td>
+      <td class="${paymentClass(b.payment)}">${esc(b.payment)}</td>
+      <td>฿${money(c.gross)}</td><td>฿${money(c.discountThb)}</td><td>฿${money(c.net)}</td>
+      <td>฿${money(c.deposit)}</td><td>฿${money(c.balance)}</td>
+      <td>${tl?`<span class="pill assigned">${esc(tl)}</span>`:`<span class="pill none">None table</span>`}</td>
+      <td>${esc(b.source||'—')}</td><td>${esc(b.remarks||'—')}</td>
+      <td class="row-actions no-print"><button data-edit="${esc(b.id)}">Edit</button></td>
+    </tr>`;
+  }).join('');
+  foot.innerHTML = `<tr>
+    <td colspan="5">Totals (${rows.length} booking${rows.length===1?'':'s'})</td>
+    <td>${tAdults}</td><td>${tChildren}</td><td>${tGuests}</td>
+    <td colspan="2"></td><td></td>
+    <td>฿${money(tGross)}</td><td>฿${money(tDisc)}</td><td>฿${money(tNet)}</td>
+    <td>฿${money(tDep)}</td><td>฿${money(tBal)}</td>
+    <td colspan="3"></td><td></td>
+  </tr>`;
+  body.querySelectorAll('[data-edit]').forEach(btn=>{ btn.addEventListener('click', ()=>openModal(btn.getAttribute('data-edit'))); });
+  renderKPIs();
+}
+
+/* ============================================================
+   Render: Admin panel (member requests)
+   ============================================================ */
+async function renderAdmin(){
+  const el = $('adminBody');
+  if(!isAdmin){ el.innerHTML = '<p class="side-empty">Admin only.</p>'; return; }
+  el.innerHTML = '<p class="side-empty">Loading…</p>';
+  try{
+    const [requests, members] = await Promise.all([ fsList('requests'), fsList('members') ]);
+    el.innerHTML = `
+      <h3>Pending sign-up requests</h3>
+      ${requests.length ? `<table class="register" style="min-width:0"><thead><tr><th>Email</th><th>Requested</th><th></th></tr></thead><tbody>
+        ${requests.map(r=>`<tr><td>${esc(r.email||r.id)}</td><td>${r.requestedAt?new Date(r.requestedAt).toLocaleString():'—'}</td>
+          <td class="row-actions"><button data-approve="${esc(r.id)}">Approve</button> <button data-decline="${esc(r.id)}">Decline</button></td></tr>`).join('')}
+      </tbody></table>` : '<p class="side-empty">No pending requests.</p>'}
+      <h3 style="margin-top:18px">Approved staff</h3>
+      ${members.length ? `<table class="register" style="min-width:0"><thead><tr><th>Email</th><th></th></tr></thead><tbody>
+        ${members.map(m=>`<tr><td>${esc(m.id)}</td><td class="row-actions">${ADMIN_EMAILS.includes(m.id)?'<em>admin</em>':`<button data-remove="${esc(m.id)}">Remove</button>`}</td></tr>`).join('')}
+      </tbody></table>` : '<p class="side-empty">No approved staff yet.</p>'}
+    `;
+    el.querySelectorAll('[data-approve]').forEach(b=>b.addEventListener('click', async ()=>{
+      const email = b.getAttribute('data-approve');
+      await fsSet('members/'+encodeURIComponent(email), { approvedAt: Date.now() });
+      await fsDelete('requests/'+encodeURIComponent(email));
+      renderAdmin();
+    }));
+    el.querySelectorAll('[data-decline]').forEach(b=>b.addEventListener('click', async ()=>{
+      await fsDelete('requests/'+b.getAttribute('data-decline'));
+      renderAdmin();
+    }));
+    el.querySelectorAll('[data-remove]').forEach(b=>b.addEventListener('click', async ()=>{
+      if(!confirm('Remove this staff member\'s access?')) return;
+      await fsDelete('members/'+b.getAttribute('data-remove'));
+      renderAdmin();
+    }));
+  }catch(e){
+    el.innerHTML = '<p class="err">Could not load: '+esc(e.message)+'</p>';
+  }
+}
+
+/* ============================================================
+   Modal
+   ============================================================ */
+function populateSelects(){
+  const pkgSel = $('f_package');
+  pkgSel.innerHTML = PACKAGES.map(p=>`<option value="${esc(p.name)}">${esc(p.name)} — ฿${money(p.price)}</option>`).join('');
+  const tblSel = $('f_table');
+  const bySection = {};
+  TABLES.forEach(t=>{ (bySection[t.section] ||= []).push(t); });
+  let html = `<option value="NONE">None table (awaiting assignment)</option>`;
+  Object.entries(bySection).forEach(([sec,list])=>{
+    html += `<optgroup label="${esc(sec)}">` + list.map(t=>{
+      const occ = tableOccupant(t.id);
+      return `<option value="${t.id}">Table ${esc(t.label)}${occ?' (reserved)':''}</option>`;
+    }).join('') + `</optgroup>`;
+  });
+  tblSel.innerHTML = html;
+}
+function recalcModal(){
+  const pkg = PACKAGES.find(p=>p.name===$('f_package').value) || PACKAGES[0];
+  const adults = Number($('f_adults').value)||0;
+  const children = Number($('f_children').value)||0;
+  const discount = Number($('f_discount').value)||0;
+  const pax = adults+children;
+  const gross = adults*pkg.price + children*pkg.price*(CHILD_PCT/100);
+  const net = gross*(1-discount/100);
+  const deposit = Number($('f_deposit').value)||0;
+  const balance = net-deposit;
+  $('c_pax').textContent = pax;
+  $('c_gross').textContent = '฿'+money(gross);
+  $('c_net').textContent = '฿'+money(net);
+  $('c_balance').textContent = '฿'+money(balance);
+}
+function onEarlyBirdChange(){
+  const eb = $('f_earlybird').value;
+  const discEl = $('f_discount');
+  if(eb==='yes'){ discEl.value = EARLY_BIRD_PCT; } else if(Number(discEl.value)===EARLY_BIRD_PCT){ discEl.value = 0; }
+  recalcModal();
+}
+function openModal(bookingId, presetTableId){
+  editingId = bookingId || null;
+  populateSelects();
+  const form = $('bookingForm');
+  form.reset();
+  $('formErr').textContent='';
+  const deleteBtn = $('deleteBtn');
+  if(editingId){
+    const b = bookings.find(x=>x.id===editingId);
+    $('modalTitle').textContent = 'Edit Booking';
+    $('f_name').value = b.name||''; $('f_phone').value = b.phone||''; $('f_date').value = b.date||'';
+    $('f_package').value = b.package||PACKAGES[0].name; $('f_table').value = b.tableKey||'NONE';
+    $('f_adults').value = b.adults??1; $('f_children').value = b.children??0;
+    $('f_earlybird').value = b.earlybird||'no'; $('f_discount').value = b.discount??0;
+    $('f_payment').value = b.payment||'Pending'; $('f_deposit').value = b.deposit??0;
+    $('f_source').value = b.source||''; $('f_remarks').value = b.remarks||'';
+    deleteBtn.style.display='';
+  } else {
+    $('modalTitle').textContent = 'New Booking';
+    $('f_date').value = todayStr();
+    $('f_table').value = presetTableId || 'NONE';
+    deleteBtn.style.display='none';
+  }
+  recalcModal();
+  $('modalOverlay').classList.add('show');
+}
+function closeModal(){ $('modalOverlay').classList.remove('show'); editingId = null; }
+
+/* ============================================================
+   Save / delete (with optimistic no-double-book check)
+   ============================================================ */
+async function withBusy(fn){
+  try{ await fn(); }catch(e){ alert(e.message||'Something went wrong.'); }
+}
+async function saveBooking(fields, id){
+  const payload = {
+    name: fields.name, phone: fields.phone||'', date: fields.date||'',
+    package: fields.package, tableKey: fields.tableKey||'NONE',
+    adults: Number(fields.adults)||0, children: Number(fields.children)||0,
+    earlybird: fields.earlybird||'no', discount: Number(fields.discount)||0,
+    payment: fields.payment||'Pending', deposit: Number(fields.deposit)||0,
+    source: fields.source||'', remarks: fields.remarks||'',
+    createdAt: fields.createdAt || Date.now(),
+  };
+  if(payload.tableKey && payload.tableKey!=='NONE'){
+    const fresh = await fsList('bookings'); // re-check right before writing to avoid double-booking races
+    const clash = fresh.find(b=>b.tableKey===payload.tableKey && b.id!==id);
+    if(clash){ throw new Error('Table '+(TABLES.find(t=>t.id===payload.tableKey)?.label||payload.tableKey)+' was just reserved by '+clash.name+'. Pick another table.'); }
+  }
+  if(id){ await fsSet('bookings/'+id, payload); }
+  else { await fsCreate('bookings', payload); }
+  await loadBookings();
+}
+async function deleteBookingById(id){
+  await fsDelete('bookings/'+id);
+  await loadBookings();
+}
+
+/* ============================================================
+   View switching
+   ============================================================ */
+function setView(name){
+  document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
+  $('view-'+name).classList.add('active');
+  document.querySelectorAll('nav.tabs button[data-view]').forEach(b=>b.classList.toggle('active', b.dataset.view===name));
+  location.hash = '#'+name;
+  if(name==='register') renderRegister();
+  if(name==='plan') renderPlan();
+  if(name==='admin') renderAdmin();
+}
+function renderAll(){ renderKPIs(); renderPlan(); renderRegister(); if(document.getElementById('view-admin').classList.contains('active')) renderAdmin(); }
+
+/* ============================================================
+   CSV export + print (both work natively — this is a real page, not a sandboxed artifact)
+   ============================================================ */
+function exportCsv(){
+  const header = ['No.','Guest / Booking Name','Contact / Phone','Booking Date','Package','Adults','Children>5yrs','Total Pax','Early Bird','Price/Pax','Discount %','Payment Status','Gross THB','Discount THB','Net THB','Deposit THB','Balance THB','Table','Source','Remarks'];
+  const rows = bookings.slice().sort((a,b)=>(a.createdAt||0)-(b.createdAt||0)).map((b,i)=>{
+    const c = calcBooking(b);
+    const tl = tableLabelFor(b.tableKey) || 'None table';
+    return [i+1,b.name,b.phone||'',b.date||'',b.package,b.adults||0,b.children||0,c.pax,(b.earlybird==='yes'?'Yes':'No'),c.price,b.discount||0,b.payment,Math.round(c.gross),Math.round(c.discountThb),Math.round(c.net),c.deposit,Math.round(c.balance),tl,b.source||'',b.remarks||''];
+  });
+  const csvEscape = v => { const s=String(v??''); return /[",\n]/.test(s) ? '"'+s.replace(/"/g,'""')+'"' : s; };
+  const csv = [header, ...rows].map(r=>r.map(csvEscape).join(',')).join('\r\n');
+  const blob = new Blob([csv], {type:'text/csv;charset=utf-8;'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = 'christmas-dinner-sea-2026-reservations.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+  URL.revokeObjectURL(url);
+}
+function printRegister(){
+  document.body.classList.add('print-reg');
+  window.print();
+  setTimeout(()=>document.body.classList.remove('print-reg'), 300);
+}
+
+/* ============================================================
+   Auth gate UI
+   ============================================================ */
+function showGate(mode, message){
+  $('authGate').classList.add('show');
+  $('appRoot').style.display = 'none';
+  $('gateMsg').textContent = message||'';
+  $('signInForm').style.display = mode==='signin' ? '' : 'none';
+  $('signUpForm').style.display = mode==='signup' ? '' : 'none';
+  $('gatePending').style.display = mode==='pending' ? '' : 'none';
+}
+function hideGate(){ $('authGate').classList.remove('show'); $('appRoot').style.display=''; }
+
+async function boot(){
+  if(!PROJECT || PROJECT.indexOf('REPLACE')===0){
+    showGate('signin', 'This site is not configured yet (firebase-config.js still has placeholder values).');
+    return;
+  }
+  loadSession();
+  if(!session){ showGate('signin'); return; }
+  try{
+    await ensureFreshToken();
+  }catch(e){
+    clearSession(); showGate('signin'); return;
+  }
+  const status = await checkMembership();
+  if(status!=='ok'){ showGate('pending'); pollForApproval(); return; }
+  hideGate();
+  $('whoami').textContent = session.email + (isAdmin?' · admin':'');
+  document.querySelectorAll('.admin-only').forEach(n=> n.style.display = isAdmin ? '' : 'none');
+  await loadBookings();
+  lastSig = JSON.stringify(bookings.map(b=>[b.id,b.name,b.tableKey,b.adults,b.children,b.discount,b.deposit,b.payment]));
+  startPolling();
+  setView((location.hash||'#plan').replace('#','') || 'plan');
+}
+let pendingPoll = null;
+function pollForApproval(){
+  if(pendingPoll) return;
+  pendingPoll = setInterval(async ()=>{
+    const status = await checkMembership().catch(()=>'pending');
+    if(status==='ok'){ clearInterval(pendingPoll); pendingPoll=null; boot(); }
+  }, 10000);
+}
+
+/* ============================================================
+   Wiring
+   ============================================================ */
+document.addEventListener('DOMContentLoaded', ()=>{
+  document.querySelectorAll('nav.tabs button[data-view]').forEach(b=>{
+    b.addEventListener('click', ()=>setView(b.dataset.view));
+  });
+  $('newBookingBtn').addEventListener('click', ()=>openModal(null));
+  $('cancelBtn').addEventListener('click', closeModal);
+  $('modalOverlay').addEventListener('click', (e)=>{ if(e.target.id==='modalOverlay') closeModal(); });
+  $('searchBox').addEventListener('input', renderRegister);
+  ['f_package','f_adults','f_children','f_discount','f_deposit'].forEach(id=> $(id).addEventListener('input', recalcModal));
+  $('f_earlybird').addEventListener('change', onEarlyBirdChange);
+  $('deleteBtn').addEventListener('click', async ()=>{
+    if(!editingId) return;
+    if(!confirm('Delete this booking? This cannot be undone.')) return;
+    try{ await deleteBookingById(editingId); closeModal(); }
+    catch(e){ $('formErr').textContent = e.message||'Could not delete.'; }
+  });
+  $('bookingForm').addEventListener('submit', async (e)=>{
+    e.preventDefault();
+    const fields = {
+      name: $('f_name').value.trim(), phone: $('f_phone').value.trim(), date: $('f_date').value,
+      package: $('f_package').value, tableKey: $('f_table').value,
+      adults: $('f_adults').value, children: $('f_children').value,
+      earlybird: $('f_earlybird').value, discount: $('f_discount').value,
+      payment: $('f_payment').value, deposit: $('f_deposit').value,
+      source: $('f_source').value.trim(), remarks: $('f_remarks').value.trim(),
+    };
+    if(!fields.name){ $('formErr').textContent='Guest / booking name is required.'; return; }
+    const saveBtn = $('saveBtn'); saveBtn.disabled = true;
+    try{ await saveBooking(fields, editingId); closeModal(); }
+    catch(err){ $('formErr').textContent = err.message || 'Could not save booking.'; }
+    finally{ saveBtn.disabled = false; }
+  });
+  $('exportCsvBtn').addEventListener('click', exportCsv);
+  $('printBtn').addEventListener('click', printRegister);
+  $('signOutBtn').addEventListener('click', signOut);
+
+  // auth gate forms
+  $('signInForm').addEventListener('submit', async (e)=>{
+    e.preventDefault();
+    $('signInErr').textContent='';
+    try{ await signIn($('si_email').value.trim(), $('si_password').value); await boot(); }
+    catch(err){ $('signInErr').textContent = err.message; }
+  });
+  $('signUpForm').addEventListener('submit', async (e)=>{
+    e.preventDefault();
+    $('signUpErr').textContent='';
+    if($('su_password').value !== $('su_password2').value){ $('signUpErr').textContent='Passwords do not match.'; return; }
+    if($('su_password').value.length<6){ $('signUpErr').textContent='Password must be at least 6 characters.'; return; }
+    try{ await signUp($('su_email').value.trim(), $('su_password').value); await boot(); }
+    catch(err){ $('signUpErr').textContent = err.message; }
+  });
+  $('toSignUp').addEventListener('click', ()=>showGate('signup'));
+  $('toSignIn').addEventListener('click', ()=>showGate('signin'));
+  $('toSignIn2').addEventListener('click', ()=>showGate('signin'));
+  $('forgotLink').addEventListener('click', async (e)=>{
+    e.preventDefault();
+    const email = $('si_email').value.trim();
+    if(!email){ $('signInErr').textContent='Enter your email above first, then click "Forgot password?" again.'; return; }
+    try{ await sendReset(email); $('signInErr').textContent='Password reset email sent to '+email+'.'; }
+    catch(err){ $('signInErr').textContent = err.message; }
+  });
+
+  boot();
+});
+})();

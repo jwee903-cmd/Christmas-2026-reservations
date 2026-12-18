@@ -1,0 +1,24 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function admin() {
+      return signedIn() && request.auth.token.email in ['REPLACE_WITH_ADMIN_EMAIL'];
+    }
+    function member() {
+      return signedIn() && exists(/databases/$(database)/documents/members/$(request.auth.token.email));
+    }
+
+    match /bookings/{id} {
+      allow read, write: if admin() || member();
+    }
+    match /requests/{email} {
+      allow create, update: if signedIn() && request.auth.token.email == email;
+      allow read, delete: if admin();
+    }
+    match /members/{email} {
+      allow read: if admin() || (signedIn() && request.auth.token.email == email);
+      allow write: if admin();
+    }
+  }
+}
