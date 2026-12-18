@@ -337,7 +337,7 @@ function renderRegister(){
       <td>฿${money(c.deposit)}</td><td>฿${money(c.balance)}</td>
       <td>${tl?`<span class="pill assigned">${esc(tl)}</span>`:`<span class="pill none">None table</span>`}</td>
       <td>${esc(b.source||'—')}</td><td>${esc(b.remarks||'—')}</td>
-      <td class="row-actions no-print"><button data-edit="${esc(b.id)}">Edit</button></td>
+      <td class="row-actions no-print col-actions"><button data-edit="${esc(b.id)}">Edit</button></td>
     </tr>`;
   }).join('');
   foot.innerHTML = `<tr>
@@ -349,6 +349,9 @@ function renderRegister(){
     <td colspan="3"></td><td></td>
   </tr>`;
   body.querySelectorAll('[data-edit]').forEach(btn=>{ btn.addEventListener('click', ()=>openModal(btn.getAttribute('data-edit'))); });
+  body.querySelectorAll('tr[data-id]').forEach(tr=>{
+    tr.addEventListener('click', (e)=>{ if(e.target.closest('[data-edit]')) return; openModal(tr.getAttribute('data-id')); });
+  });
   renderKPIs();
 }
 

@@ -93,6 +93,12 @@
   .pay-deposit{color:var(--amber);font-weight:700}
   .pay-full{color:var(--green);font-weight:700}
   .row-actions button{border:none;background:none;color:var(--navy);font-size:12px;text-decoration:underline;padding:2px 4px}
+  table.register td.col-actions, table.register th.col-actions{position:sticky;right:0;background:var(--paper);box-shadow:-2px 0 4px rgba(0,0,0,.06)}
+  table.register th.col-actions{background:var(--navy)}
+  table.register tbody tr:hover td.col-actions{background:#faf2de}
+  table.register tbody tr td.col-actions{cursor:default}
+  table.register tbody tr{cursor:pointer}
+  .row-actions button{font-size:13px;font-weight:700;text-decoration:none;background:var(--navy);color:#fff;border-radius:6px;padding:6px 12px}
   .empty-row td{text-align:center;color:var(--muted);padding:24px}
 
   .modal-overlay{position:fixed;inset:0;background:rgba(11,20,35,.55);display:none;align-items:flex-start;justify-content:center;padding:30px 14px;overflow-y:auto;z-index:100}
@@ -242,7 +248,7 @@
             <th>Package</th><th>Adults</th><th>Children&gt;5</th><th>Total Pax</th>
             <th>Early Bird</th><th>Price/Pax</th><th>Disc %</th><th>Payment</th>
             <th>Gross THB</th><th>Disc THB</th><th>Net THB</th><th>Deposit THB</th><th>Balance THB</th>
-            <th>Table</th><th>Source</th><th>Remarks</th><th class="no-print"></th>
+            <th>Table</th><th>Source</th><th>Remarks</th><th class="no-print col-actions">Actions</th>
           </tr>
         </thead>
         <tbody id="registerBody"></tbody>
