@@ -10,5 +10,5 @@ window.FIREBASE_CFG = {
 // Admin panel. Must exactly match the rules published to Firestore (see
 // firestore.rules) — update both together if you ever change the admin email.
 window.ADMIN_EMAILS = [
-  "jwee903@gmail.com"
+  "christmas_dinner@springfield.com"
 ];
