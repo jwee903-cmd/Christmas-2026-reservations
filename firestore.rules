@@ -3,7 +3,7 @@ service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
     function admin() {
-      return signedIn() && request.auth.token.email in ['REPLACE_WITH_ADMIN_EMAIL'];
+      return signedIn() && request.auth.token.email in ['jwee903@gmail.com'];
     }
     function member() {
       return signedIn() && exists(/databases/$(database)/documents/members/$(request.auth.token.email));

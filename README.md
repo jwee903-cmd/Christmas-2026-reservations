@@ -3,7 +3,7 @@
 Table reservation tool for Springfield @ Sea Resort & Spa's **Christmas Dinner @ Sea**,
 Thursday 24 December 2026 (Santa welcome 17:30, dinner 18:00–22:00, carols 19:00).
 
-Live site: https://jwee903-cmd.github.io/christmas-2026-reservations/
+Live site: https://jwee903-cmd.github.io/Christmas-2026-reservations/
 *(Pages takes a minute or two to go live after the first push, then updates automatically on every push to `main`.)*
 
 ## What it does
