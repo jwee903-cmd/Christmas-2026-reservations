@@ -245,6 +245,37 @@ function renderKPIs(){
 /* ============================================================
    Render: Table Plan
    ============================================================ */
+function initPlanFX(){
+  const fx = document.getElementById('planFx');
+  if(!fx || fx.dataset.ready) return;
+  fx.dataset.ready = '1';
+  let html = '';
+  // Gentle falling snow
+  const FLAKES = 34;
+  for(let i=0;i<FLAKES;i++){
+    const left = (Math.random()*100).toFixed(1);
+    const size = (Math.random()*3.2+1.6).toFixed(1);
+    const dur = (Math.random()*10+9).toFixed(1);
+    const delay = (-(Math.random()*18)).toFixed(1);
+    const drift = (Math.random()*40-20).toFixed(0);
+    const op = (Math.random()*.5+.45).toFixed(2);
+    html += `<span class="flake" style="left:${left}%;width:${size}px;height:${size}px;--drift:${drift}px;animation-duration:${dur}s;animation-delay:${delay}s;opacity:${op}"></span>`;
+  }
+  // Twinkling golden sparkles, scattered over the pool/lights area
+  const SPARKLES = 16;
+  for(let i=0;i<SPARKLES;i++){
+    const left = (Math.random()*96+2).toFixed(1);
+    const top = (Math.random()*62+4).toFixed(1);
+    const size = (Math.random()*7+9).toFixed(0);
+    const dur = (Math.random()*2.6+1.8).toFixed(1);
+    const delay = (-(Math.random()*4)).toFixed(1);
+    html += `<span class="sparkle" style="left:${left}%;top:${top}%;font-size:${size}px;animation-duration:${dur}s;animation-delay:${delay}s">✦</span>`;
+  }
+  // One slow golden light sweep across the whole plan
+  html += '<span class="shimmer"></span>';
+  fx.innerHTML = html;
+}
+
 function tableOccupant(tid){ return bookings.find(b=>b.tableKey===tid); }
 function renderPlan(){
   const wrap = $('planWrap');
@@ -579,6 +610,7 @@ function pollForApproval(){
    Wiring
    ============================================================ */
 document.addEventListener('DOMContentLoaded', ()=>{
+  initPlanFX();
   document.querySelectorAll('nav.tabs button[data-view]').forEach(b=>{
     b.addEventListener('click', ()=>setView(b.dataset.view));
   });
