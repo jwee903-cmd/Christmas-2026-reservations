@@ -387,7 +387,7 @@ function renderRegister(){
     return `<tr data-id="${esc(b.id)}">
       <td>${i+1}</td><td>${esc(b.name)}</td><td>${esc(b.phone||'—')}</td><td>${esc(b.room||'—')}</td><td>${esc(b.date||'—')}</td>
       <td>${esc(c.packagesText)}</td><td>${c.adultsTotal}</td><td>${c.childrenTotal}</td><td>${c.pax}</td>
-      <td>${b.earlybird==='yes'?'Yes':'No'}</td><td>${c.price!=null?'฿'+money(c.price):'฿'+money(c.gross)}</td><td>${Number(b.discount)||0}%</td>
+      <td>${b.earlybird==='yes'?'Yes':'No'}</td><td>฿${money(c.gross)}</td><td>${Number(b.discount)||0}%</td>
       <td class="${paymentClass(b.payment)}">${esc(b.payment)}</td>
       <td>฿${money(c.gross)}</td><td>฿${money(c.discountThb)}</td><td>฿${money(c.net)}</td>
       <td>฿${money(c.deposit)}</td><td>฿${money(c.balance)}</td>
@@ -636,11 +636,11 @@ function renderAll(){ renderKPIs(); renderPlan(); renderRegister(); if(document.
    CSV export + print (both work natively — this is a real page, not a sandboxed artifact)
    ============================================================ */
 function exportCsv(){
-  const header = ['No.','Guest / Booking Name','Contact / Phone','Room','Booking Date','Package','Adults','Children>5yrs','Total Pax','Early Bird','Price/Pax','Discount %','Payment Status','Gross THB','Discount THB','Net THB','Deposit THB','Balance THB','Table','Source','Remarks'];
+  const header = ['No.','Guest / Booking Name','Contact / Phone','Room','Booking Date','Package','Adults','Children>5yrs','Total Pax','Early Bird','Price','Discount %','Payment Status','Gross THB','Discount THB','Net THB','Deposit THB','Balance THB','Table','Source','Remarks'];
   const rows = bookings.slice().sort((a,b)=>(a.createdAt||0)-(b.createdAt||0)).map((b,i)=>{
     const c = calcBooking(b);
     const tl = tableLabelFor(b.tableKey) || 'None table';
-    return [i+1,b.name,b.phone||'',b.room||'',b.date||'',c.packagesText,c.adultsTotal,c.childrenTotal,c.pax,(b.earlybird==='yes'?'Yes':'No'),Math.round(c.price!=null?c.price:c.gross),b.discount||0,b.payment,Math.round(c.gross),Math.round(c.discountThb),Math.round(c.net),c.deposit,Math.round(c.balance),tl,b.source||'',b.remarks||''];
+    return [i+1,b.name,b.phone||'',b.room||'',b.date||'',c.packagesText,c.adultsTotal,c.childrenTotal,c.pax,(b.earlybird==='yes'?'Yes':'No'),Math.round(c.gross),b.discount||0,b.payment,Math.round(c.gross),Math.round(c.discountThb),Math.round(c.net),c.deposit,Math.round(c.balance),tl,b.source||'',b.remarks||''];
   });
   const csvEscape = v => { const s=String(v??''); return /[",\n]/.test(s) ? '"'+s.replace(/"/g,'""')+'"' : s; };
   const csv = [header, ...rows].map(r=>r.map(csvEscape).join(',')).join('\r\n');
