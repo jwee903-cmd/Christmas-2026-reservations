@@ -346,11 +346,11 @@ function renderRegister(){
   if(q){
     rows = rows.filter(b=>{
       const tl = tableLabelFor(b.tableKey)||'';
-      return [b.name,b.phone,b.package,b.source,b.remarks,tl].some(v=>String(v||'').toLowerCase().includes(q));
+      return [b.name,b.phone,b.room,b.package,b.source,b.remarks,tl].some(v=>String(v||'').toLowerCase().includes(q));
     });
   }
   if(!rows.length){
-    body.innerHTML = `<tr class="empty-row"><td colspan="21">No bookings yet. Click “+ New Booking” to add one.</td></tr>`;
+    body.innerHTML = `<tr class="empty-row"><td colspan="22">No bookings yet. Click “+ New Booking” to add one.</td></tr>`;
     foot.innerHTML=''; renderKPIs(); return;
   }
   let tGuests=0,tGross=0,tDisc=0,tNet=0,tDep=0,tBal=0,tAdults=0,tChildren=0;
@@ -360,7 +360,7 @@ function renderRegister(){
     tAdults += Number(b.adults)||0; tChildren += Number(b.children)||0;
     const tl = tableLabelFor(b.tableKey);
     return `<tr data-id="${esc(b.id)}">
-      <td>${i+1}</td><td>${esc(b.name)}</td><td>${esc(b.phone||'—')}</td><td>${esc(b.date||'—')}</td>
+      <td>${i+1}</td><td>${esc(b.name)}</td><td>${esc(b.phone||'—')}</td><td>${esc(b.room||'—')}</td><td>${esc(b.date||'—')}</td>
       <td>${esc(b.package)}</td><td>${Number(b.adults)||0}</td><td>${Number(b.children)||0}</td><td>${c.pax}</td>
       <td>${b.earlybird==='yes'?'Yes':'No'}</td><td>฿${money(c.price)}</td><td>${Number(b.discount)||0}%</td>
       <td class="${paymentClass(b.payment)}">${esc(b.payment)}</td>
@@ -372,7 +372,7 @@ function renderRegister(){
     </tr>`;
   }).join('');
   foot.innerHTML = `<tr>
-    <td colspan="5">Totals (${rows.length} booking${rows.length===1?'':'s'})</td>
+    <td colspan="6">Totals (${rows.length} booking${rows.length===1?'':'s'})</td>
     <td>${tAdults}</td><td>${tChildren}</td><td>${tGuests}</td>
     <td colspan="2"></td><td></td>
     <td>฿${money(tGross)}</td><td>฿${money(tDisc)}</td><td>฿${money(tNet)}</td>
@@ -475,7 +475,7 @@ function openModal(bookingId, presetTableId){
   if(editingId){
     const b = bookings.find(x=>x.id===editingId);
     $('modalTitle').textContent = 'Edit Booking';
-    $('f_name').value = b.name||''; $('f_phone').value = b.phone||''; $('f_date').value = b.date||'';
+    $('f_name').value = b.name||''; $('f_phone').value = b.phone||''; $('f_room').value = b.room||''; $('f_date').value = b.date||'';
     $('f_package').value = b.package||PACKAGES[0].name; $('f_table').value = b.tableKey||'NONE';
     $('f_adults').value = b.adults??1; $('f_children').value = b.children??0;
     $('f_earlybird').value = b.earlybird||'no'; $('f_discount').value = b.discount??0;
@@ -501,7 +501,7 @@ async function withBusy(fn){
 }
 async function saveBooking(fields, id){
   const payload = {
-    name: fields.name, phone: fields.phone||'', date: fields.date||'',
+    name: fields.name, phone: fields.phone||'', room: fields.room||'', date: fields.date||'',
     package: fields.package, tableKey: fields.tableKey||'NONE',
     adults: Number(fields.adults)||0, children: Number(fields.children)||0,
     earlybird: fields.earlybird||'no', discount: Number(fields.discount)||0,
@@ -541,11 +541,11 @@ function renderAll(){ renderKPIs(); renderPlan(); renderRegister(); if(document.
    CSV export + print (both work natively — this is a real page, not a sandboxed artifact)
    ============================================================ */
 function exportCsv(){
-  const header = ['No.','Guest / Booking Name','Contact / Phone','Booking Date','Package','Adults','Children>5yrs','Total Pax','Early Bird','Price/Pax','Discount %','Payment Status','Gross THB','Discount THB','Net THB','Deposit THB','Balance THB','Table','Source','Remarks'];
+  const header = ['No.','Guest / Booking Name','Contact / Phone','Room','Booking Date','Package','Adults','Children>5yrs','Total Pax','Early Bird','Price/Pax','Discount %','Payment Status','Gross THB','Discount THB','Net THB','Deposit THB','Balance THB','Table','Source','Remarks'];
   const rows = bookings.slice().sort((a,b)=>(a.createdAt||0)-(b.createdAt||0)).map((b,i)=>{
     const c = calcBooking(b);
     const tl = tableLabelFor(b.tableKey) || 'None table';
-    return [i+1,b.name,b.phone||'',b.date||'',b.package,b.adults||0,b.children||0,c.pax,(b.earlybird==='yes'?'Yes':'No'),c.price,b.discount||0,b.payment,Math.round(c.gross),Math.round(c.discountThb),Math.round(c.net),c.deposit,Math.round(c.balance),tl,b.source||'',b.remarks||''];
+    return [i+1,b.name,b.phone||'',b.room||'',b.date||'',b.package,b.adults||0,b.children||0,c.pax,(b.earlybird==='yes'?'Yes':'No'),c.price,b.discount||0,b.payment,Math.round(c.gross),Math.round(c.discountThb),Math.round(c.net),c.deposit,Math.round(c.balance),tl,b.source||'',b.remarks||''];
   });
   const csvEscape = v => { const s=String(v??''); return /[",\n]/.test(s) ? '"'+s.replace(/"/g,'""')+'"' : s; };
   const csv = [header, ...rows].map(r=>r.map(csvEscape).join(',')).join('\r\n');
@@ -629,7 +629,7 @@ document.addEventListener('DOMContentLoaded', ()=>{
   $('bookingForm').addEventListener('submit', async (e)=>{
     e.preventDefault();
     const fields = {
-      name: $('f_name').value.trim(), phone: $('f_phone').value.trim(), date: $('f_date').value,
+      name: $('f_name').value.trim(), phone: $('f_phone').value.trim(), room: $('f_room').value.trim(), date: $('f_date').value,
       package: $('f_package').value, tableKey: $('f_table').value,
       adults: $('f_adults').value, children: $('f_children').value,
       earlybird: $('f_earlybird').value, discount: $('f_discount').value,

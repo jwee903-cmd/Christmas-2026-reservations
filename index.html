@@ -255,7 +255,7 @@
       <table class="register">
         <thead>
           <tr>
-            <th>No.</th><th>Guest / Booking Name</th><th>Contact</th><th>Booking Date</th>
+            <th>No.</th><th>Guest / Booking Name</th><th>Contact</th><th>Room</th><th>Booking Date</th>
             <th>Package</th><th>Adults</th><th>Children&gt;5</th><th>Total Pax</th>
             <th>Early Bird</th><th>Price/Pax</th><th>Disc %</th><th>Payment</th>
             <th>Gross THB</th><th>Disc THB</th><th>Net THB</th><th>Deposit THB</th><th>Balance THB</th>
@@ -288,6 +288,10 @@
         <div>
           <label>Contact / Phone</label>
           <input type="text" id="f_phone" placeholder="08x-xxx-xxxx">
+        </div>
+        <div>
+          <label>Room Number</label>
+          <input type="text" id="f_room" placeholder="e.g. 327, 328">
         </div>
         <div>
           <label>Booking Date</label>
@@ -338,7 +342,7 @@
           <datalist id="sourceList">
             <option value="Walk-in"><option value="Phone"><option value="LINE">
             <option value="Email"><option value="OTA"><option value="Travel Agent">
-            <option value="Bangkok reservation">
+            <option value="Bangkok reservation"><option value="In-house Guest">
           </datalist>
         </div>
         <div class="full">
