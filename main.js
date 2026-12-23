@@ -387,7 +387,7 @@ function renderRegister(){
     return `<tr data-id="${esc(b.id)}">
       <td>${i+1}</td><td>${esc(b.name)}</td><td>${esc(b.phone||'—')}</td><td>${esc(b.room||'—')}</td><td>${esc(b.date||'—')}</td>
       <td>${esc(c.packagesText)}</td><td>${c.adultsTotal}</td><td>${c.childrenTotal}</td><td>${c.pax}</td>
-      <td>${b.earlybird==='yes'?'Yes':'No'}</td><td>${c.price!=null?'฿'+money(c.price):'Mixed'}</td><td>${Number(b.discount)||0}%</td>
+      <td>${b.earlybird==='yes'?'Yes':'No'}</td><td>${c.price!=null?'฿'+money(c.price):(c.pax?'฿'+money(c.gross/c.pax)+' avg':'—')}</td><td>${Number(b.discount)||0}%</td>
       <td class="${paymentClass(b.payment)}">${esc(b.payment)}</td>
       <td>฿${money(c.gross)}</td><td>฿${money(c.discountThb)}</td><td>฿${money(c.net)}</td>
       <td>฿${money(c.deposit)}</td><td>฿${money(c.balance)}</td>
@@ -399,7 +399,7 @@ function renderRegister(){
   foot.innerHTML = `<tr>
     <td colspan="6">Totals (${rows.length} booking${rows.length===1?'':'s'})</td>
     <td>${tAdults}</td><td>${tChildren}</td><td>${tGuests}</td>
-    <td colspan="2"></td><td></td>
+    <td></td><td>${tGuests?'฿'+money(tGross/tGuests)+' avg':''}</td><td></td>
     <td>฿${money(tGross)}</td><td>฿${money(tDisc)}</td><td>฿${money(tNet)}</td>
     <td>฿${money(tDep)}</td><td>฿${money(tBal)}</td>
     <td colspan="3"></td><td></td>
@@ -640,7 +640,7 @@ function exportCsv(){
   const rows = bookings.slice().sort((a,b)=>(a.createdAt||0)-(b.createdAt||0)).map((b,i)=>{
     const c = calcBooking(b);
     const tl = tableLabelFor(b.tableKey) || 'None table';
-    return [i+1,b.name,b.phone||'',b.room||'',b.date||'',c.packagesText,c.adultsTotal,c.childrenTotal,c.pax,(b.earlybird==='yes'?'Yes':'No'),(c.price!=null?c.price:'Mixed'),b.discount||0,b.payment,Math.round(c.gross),Math.round(c.discountThb),Math.round(c.net),c.deposit,Math.round(c.balance),tl,b.source||'',b.remarks||''];
+    return [i+1,b.name,b.phone||'',b.room||'',b.date||'',c.packagesText,c.adultsTotal,c.childrenTotal,c.pax,(b.earlybird==='yes'?'Yes':'No'),Math.round(c.price!=null?c.price:(c.pax?c.gross/c.pax:0)),b.discount||0,b.payment,Math.round(c.gross),Math.round(c.discountThb),Math.round(c.net),c.deposit,Math.round(c.balance),tl,b.source||'',b.remarks||''];
   });
   const csvEscape = v => { const s=String(v??''); return /[",\n]/.test(s) ? '"'+s.replace(/"/g,'""')+'"' : s; };
   const csv = [header, ...rows].map(r=>r.map(csvEscape).join(',')).join('\r\n');
