@@ -81,6 +81,9 @@ function signOut(){ clearSession(); location.reload(); }
 function toFirestoreValue(v){
   if(v===null||v===undefined) return {nullValue:null};
   if(typeof v==='number') return Number.isInteger(v) ? {integerValue:String(v)} : {doubleValue:v};
+  if(typeof v==='boolean') return {booleanValue:v};
+  if(Array.isArray(v)) return {arrayValue:{values: v.map(toFirestoreValue)}};
+  if(typeof v==='object') return {mapValue:{fields: toFirestoreFields(v)}};
   return {stringValue:String(v)};
 }
 function toFirestoreFields(obj){
@@ -96,6 +99,7 @@ function fromFirestoreValue(v){
   if('booleanValue' in v) return v.booleanValue;
   if('nullValue' in v) return null;
   if('mapValue' in v) return fromFirestoreFields(v.mapValue.fields||{});
+  if('arrayValue' in v) return (v.arrayValue.values||[]).map(fromFirestoreValue);
   return null;
 }
 function fromFirestoreFields(fields){
@@ -159,19 +163,39 @@ async function fsError(res){
 /* ============================================================
    Booking calc (shared with artifact version)
    ============================================================ */
+// Older bookings stored one package + top-level adults/children.
+// Newer bookings store an array of {package, adults, children} lines,
+// one per package chosen. This turns either shape into the array form.
+function normalizePackages(b){
+  if(Array.isArray(b.packages) && b.packages.length) return b.packages;
+  return [{ package: b.package || (PACKAGES[0] && PACKAGES[0].name) || '', adults: Number(b.adults)||0, children: Number(b.children)||0 }];
+}
 function calcBooking(b){
-  const pkg = PACKAGES.find(p=>p.name===b.package) || PACKAGES[0];
-  const price = pkg ? pkg.price : 0;
-  const adults = Number(b.adults)||0;
-  const children = Number(b.children)||0;
-  const pax = adults + children;
-  const gross = adults*price + children*price*(CHILD_PCT/100);
+  const lines = normalizePackages(b).map(l=>{
+    const pkg = PACKAGES.find(p=>p.name===l.package) || PACKAGES[0];
+    const price = pkg ? pkg.price : 0;
+    const adults = Number(l.adults)||0;
+    const children = Number(l.children)||0;
+    const pax = adults+children;
+    return {package: pkg?pkg.name:(l.package||''), price, adults, children, pax, gross: adults*price + children*price*(CHILD_PCT/100)};
+  });
+  const adultsTotal = lines.reduce((s,l)=>s+l.adults,0);
+  const childrenTotal = lines.reduce((s,l)=>s+l.children,0);
+  const pax = adultsTotal + childrenTotal;
+  const packagesGross = lines.reduce((s,l)=>s+l.gross,0);
+  const charges = (Array.isArray(b.charges) ? b.charges : []).map(c=>({label:c.label||'', amount:Number(c.amount)||0}));
+  const chargesTotal = charges.reduce((s,c)=>s+c.amount,0);
   const discountPct = Number(b.discount)||0;
-  const discountThb = gross*(discountPct/100);
-  const net = gross - discountThb;
+  const discountThb = packagesGross*(discountPct/100); // discount applies to package pricing only, not add-on charges
+  const gross = packagesGross + chargesTotal;
+  const net = (packagesGross - discountThb) + chargesTotal;
   const deposit = Number(b.deposit)||0;
   const balance = net - deposit;
-  return {price, pax, gross, discountThb, net, deposit, balance};
+  const distinctPrices = new Set(lines.map(l=>l.price));
+  const price = distinctPrices.size===1 ? lines[0].price : null; // null = mixed packages, no single price/pax
+  const chargesText = charges.filter(c=>c.amount || c.label.trim()).map(c=>`${c.label.trim()||'Charge'} ฿${money(c.amount)}`).join(', ');
+  const packagesText = lines.map(l=>`${l.package}${l.pax?` ×${l.pax}`:''}`).join(', ') + (chargesText ? ` + ${chargesText}` : '');
+  return {lines, adultsTotal, childrenTotal, pax, charges, chargesTotal, packagesGross, gross, discountThb, net, deposit, balance, price, packagesText};
 }
 function tableLabelFor(key){
   if(!key || key==='NONE') return null;
@@ -212,7 +236,7 @@ function startPolling(){
   pollTimer = setInterval(async ()=>{
     try{
       const fresh = await fsList('bookings');
-      const sig = JSON.stringify(fresh.map(b=>[b.id,b.name,b.tableKey,b.adults,b.children,b.discount,b.deposit,b.payment]));
+      const sig = JSON.stringify(fresh.map(b=>[b.id,b.name,b.tableKey,b.packages,b.discount,b.deposit,b.payment]));
       if(sig!==lastSig){ lastSig = sig; bookings = fresh; renderAll(); }
     }catch(e){ setStatus('retrying…'); }
   }, 10000);
@@ -310,7 +334,7 @@ function renderSidePanel(){
         <dt>Section</dt><dd>${esc(t.section)}</dd>
         <dt>Guest</dt><dd>${esc(occ.name)}</dd>
         <dt>Contact</dt><dd>${esc(occ.phone||'—')}</dd>
-        <dt>Package</dt><dd>${esc(occ.package)}</dd>
+        <dt>Package</dt><dd>${esc(c.packagesText)}</dd>
         <dt>Pax</dt><dd>${c.pax} (seats ${t.seats})</dd>
         <dt>Payment</dt><dd>${esc(occ.payment)}</dd>
         <dt>Balance</dt><dd>฿${money(c.balance)}</dd>
@@ -346,7 +370,8 @@ function renderRegister(){
   if(q){
     rows = rows.filter(b=>{
       const tl = tableLabelFor(b.tableKey)||'';
-      return [b.name,b.phone,b.room,b.package,b.source,b.remarks,tl].some(v=>String(v||'').toLowerCase().includes(q));
+      const pkgText = calcBooking(b).packagesText;
+      return [b.name,b.phone,b.room,pkgText,b.source,b.remarks,tl].some(v=>String(v||'').toLowerCase().includes(q));
     });
   }
   if(!rows.length){
@@ -357,12 +382,12 @@ function renderRegister(){
   body.innerHTML = rows.map((b,i)=>{
     const c = calcBooking(b);
     tGuests+=c.pax; tGross+=c.gross; tDisc+=c.discountThb; tNet+=c.net; tDep+=c.deposit; tBal+=c.balance;
-    tAdults += Number(b.adults)||0; tChildren += Number(b.children)||0;
+    tAdults += c.adultsTotal; tChildren += c.childrenTotal;
     const tl = tableLabelFor(b.tableKey);
     return `<tr data-id="${esc(b.id)}">
       <td>${i+1}</td><td>${esc(b.name)}</td><td>${esc(b.phone||'—')}</td><td>${esc(b.room||'—')}</td><td>${esc(b.date||'—')}</td>
-      <td>${esc(b.package)}</td><td>${Number(b.adults)||0}</td><td>${Number(b.children)||0}</td><td>${c.pax}</td>
-      <td>${b.earlybird==='yes'?'Yes':'No'}</td><td>฿${money(c.price)}</td><td>${Number(b.discount)||0}%</td>
+      <td>${esc(c.packagesText)}</td><td>${c.adultsTotal}</td><td>${c.childrenTotal}</td><td>${c.pax}</td>
+      <td>${b.earlybird==='yes'?'Yes':'No'}</td><td>${c.price!=null?'฿'+money(c.price):'Mixed'}</td><td>${Number(b.discount)||0}%</td>
       <td class="${paymentClass(b.payment)}">${esc(b.payment)}</td>
       <td>฿${money(c.gross)}</td><td>฿${money(c.discountThb)}</td><td>฿${money(c.net)}</td>
       <td>฿${money(c.deposit)}</td><td>฿${money(c.balance)}</td>
@@ -429,9 +454,67 @@ async function renderAdmin(){
 /* ============================================================
    Modal
    ============================================================ */
+function packageOptionsHtml(){
+  return PACKAGES.map(p=>`<option value="${esc(p.name)}">${esc(p.name)} — ฿${money(p.price)}</option>`).join('');
+}
+function createPackageRowEl(line){
+  const row = document.createElement('div');
+  row.className = 'pkg-row';
+  row.innerHTML = `
+    <select class="pr-package">${packageOptionsHtml()}</select>
+    <input type="number" class="pr-adults" min="0" value="${Number(line?.adults)||0}">
+    <input type="number" class="pr-children" min="0" value="${Number(line?.children)||0}">
+    <button type="button" class="pr-remove" title="Remove package">×</button>`;
+  row.querySelector('.pr-package').value = line?.package || (PACKAGES[0] && PACKAGES[0].name) || '';
+  row.querySelector('.pr-remove').addEventListener('click', ()=>{
+    const rows = $('packageRows');
+    if(rows.children.length>1){ row.remove(); updateRemoveButtons(); recalcModal(); }
+  });
+  row.querySelectorAll('input').forEach(i=> i.addEventListener('input', recalcModal));
+  row.querySelector('.pr-package').addEventListener('change', recalcModal);
+  return row;
+}
+function renderPackageRows(lines){
+  const rows = $('packageRows');
+  rows.innerHTML = '';
+  (lines && lines.length ? lines : [{package:PACKAGES[0] && PACKAGES[0].name, adults:1, children:0}]).forEach(l=> rows.appendChild(createPackageRowEl(l)));
+  updateRemoveButtons();
+}
+function updateRemoveButtons(){
+  const rows = $('packageRows');
+  const only = rows.children.length<=1;
+  rows.querySelectorAll('.pr-remove').forEach(btn=> btn.disabled = only);
+}
+function collectPackageRows(){
+  return Array.from($('packageRows').querySelectorAll('.pkg-row')).map(row=>({
+    package: row.querySelector('.pr-package').value,
+    adults: Number(row.querySelector('.pr-adults').value)||0,
+    children: Number(row.querySelector('.pr-children').value)||0,
+  }));
+}
+function createChargeRowEl(charge){
+  const row = document.createElement('div');
+  row.className = 'chg-row';
+  row.innerHTML = `
+    <input type="text" class="cr-label" placeholder="e.g. Corkage, Cake fee" value="${esc(charge?.label||'')}">
+    <input type="number" class="cr-amount" min="0" placeholder="THB" value="${Number(charge?.amount)||0}">
+    <button type="button" class="pr-remove" title="Remove charge">×</button>`;
+  row.querySelector('.pr-remove').addEventListener('click', ()=>{ row.remove(); recalcModal(); });
+  row.querySelectorAll('input').forEach(i=> i.addEventListener('input', recalcModal));
+  return row;
+}
+function renderChargeRows(charges){
+  const rows = $('chargeRows');
+  rows.innerHTML = '';
+  (charges||[]).forEach(c=> rows.appendChild(createChargeRowEl(c)));
+}
+function collectChargeRows(){
+  return Array.from($('chargeRows').querySelectorAll('.chg-row')).map(row=>({
+    label: row.querySelector('.cr-label').value.trim(),
+    amount: Number(row.querySelector('.cr-amount').value)||0,
+  }));
+}
 function populateSelects(){
-  const pkgSel = $('f_package');
-  pkgSel.innerHTML = PACKAGES.map(p=>`<option value="${esc(p.name)}">${esc(p.name)} — ฿${money(p.price)}</option>`).join('');
   const tblSel = $('f_table');
   const bySection = {};
   TABLES.forEach(t=>{ (bySection[t.section] ||= []).push(t); });
@@ -445,16 +528,21 @@ function populateSelects(){
   tblSel.innerHTML = html;
 }
 function recalcModal(){
-  const pkg = PACKAGES.find(p=>p.name===$('f_package').value) || PACKAGES[0];
-  const adults = Number($('f_adults').value)||0;
-  const children = Number($('f_children').value)||0;
+  const lines = collectPackageRows();
   const discount = Number($('f_discount').value)||0;
-  const pax = adults+children;
-  const gross = adults*pkg.price + children*pkg.price*(CHILD_PCT/100);
-  const net = gross*(1-discount/100);
+  let pax=0, packagesGross=0;
+  lines.forEach(l=>{
+    const pkg = PACKAGES.find(p=>p.name===l.package) || PACKAGES[0];
+    pax += l.adults + l.children;
+    packagesGross += l.adults*pkg.price + l.children*pkg.price*(CHILD_PCT/100);
+  });
+  const chargesTotal = collectChargeRows().reduce((s,c)=>s+c.amount,0);
+  const gross = packagesGross + chargesTotal;
+  const net = packagesGross*(1-discount/100) + chargesTotal;
   const deposit = Number($('f_deposit').value)||0;
   const balance = net-deposit;
   $('c_pax').textContent = pax;
+  $('c_charges').textContent = '฿'+money(chargesTotal);
   $('c_gross').textContent = '฿'+money(gross);
   $('c_net').textContent = '฿'+money(net);
   $('c_balance').textContent = '฿'+money(balance);
@@ -476,8 +564,9 @@ function openModal(bookingId, presetTableId){
     const b = bookings.find(x=>x.id===editingId);
     $('modalTitle').textContent = 'Edit Booking';
     $('f_name').value = b.name||''; $('f_phone').value = b.phone||''; $('f_room').value = b.room||''; $('f_date').value = b.date||'';
-    $('f_package').value = b.package||PACKAGES[0].name; $('f_table').value = b.tableKey||'NONE';
-    $('f_adults').value = b.adults??1; $('f_children').value = b.children??0;
+    $('f_table').value = b.tableKey||'NONE';
+    renderPackageRows(normalizePackages(b));
+    renderChargeRows(Array.isArray(b.charges) ? b.charges : []);
     $('f_earlybird').value = b.earlybird||'no'; $('f_discount').value = b.discount??0;
     $('f_payment').value = b.payment||'Pending'; $('f_deposit').value = b.deposit??0;
     $('f_source').value = b.source||''; $('f_remarks').value = b.remarks||'';
@@ -486,6 +575,8 @@ function openModal(bookingId, presetTableId){
     $('modalTitle').textContent = 'New Booking';
     $('f_date').value = todayStr();
     $('f_table').value = presetTableId || 'NONE';
+    renderPackageRows([{package:PACKAGES[0] && PACKAGES[0].name, adults:1, children:0}]);
+    renderChargeRows([]);
     deleteBtn.style.display='none';
   }
   recalcModal();
@@ -500,10 +591,14 @@ async function withBusy(fn){
   try{ await fn(); }catch(e){ alert(e.message||'Something went wrong.'); }
 }
 async function saveBooking(fields, id){
+  const packages = (Array.isArray(fields.packages) ? fields.packages : normalizePackages(fields))
+    .map(l=>({ package: l.package, adults: Number(l.adults)||0, children: Number(l.children)||0 }));
+  const charges = (Array.isArray(fields.charges) ? fields.charges : [])
+    .map(c=>({ label: c.label||'', amount: Number(c.amount)||0 }))
+    .filter(c=>c.label || c.amount);
   const payload = {
     name: fields.name, phone: fields.phone||'', room: fields.room||'', date: fields.date||'',
-    package: fields.package, tableKey: fields.tableKey||'NONE',
-    adults: Number(fields.adults)||0, children: Number(fields.children)||0,
+    packages, charges, tableKey: fields.tableKey||'NONE',
     earlybird: fields.earlybird||'no', discount: Number(fields.discount)||0,
     payment: fields.payment||'Pending', deposit: Number(fields.deposit)||0,
     source: fields.source||'', remarks: fields.remarks||'',
@@ -545,7 +640,7 @@ function exportCsv(){
   const rows = bookings.slice().sort((a,b)=>(a.createdAt||0)-(b.createdAt||0)).map((b,i)=>{
     const c = calcBooking(b);
     const tl = tableLabelFor(b.tableKey) || 'None table';
-    return [i+1,b.name,b.phone||'',b.room||'',b.date||'',b.package,b.adults||0,b.children||0,c.pax,(b.earlybird==='yes'?'Yes':'No'),c.price,b.discount||0,b.payment,Math.round(c.gross),Math.round(c.discountThb),Math.round(c.net),c.deposit,Math.round(c.balance),tl,b.source||'',b.remarks||''];
+    return [i+1,b.name,b.phone||'',b.room||'',b.date||'',c.packagesText,c.adultsTotal,c.childrenTotal,c.pax,(b.earlybird==='yes'?'Yes':'No'),(c.price!=null?c.price:'Mixed'),b.discount||0,b.payment,Math.round(c.gross),Math.round(c.discountThb),Math.round(c.net),c.deposit,Math.round(c.balance),tl,b.source||'',b.remarks||''];
   });
   const csvEscape = v => { const s=String(v??''); return /[",\n]/.test(s) ? '"'+s.replace(/"/g,'""')+'"' : s; };
   const csv = [header, ...rows].map(r=>r.map(csvEscape).join(',')).join('\r\n');
@@ -593,7 +688,7 @@ async function boot(){
   $('whoami').textContent = session.email + (isAdmin?' · admin':'');
   document.querySelectorAll('.admin-only').forEach(n=> n.style.display = isAdmin ? '' : 'none');
   await loadBookings();
-  lastSig = JSON.stringify(bookings.map(b=>[b.id,b.name,b.tableKey,b.adults,b.children,b.discount,b.deposit,b.payment]));
+  lastSig = JSON.stringify(bookings.map(b=>[b.id,b.name,b.tableKey,b.packages,b.discount,b.deposit,b.payment]));
   startPolling();
   setView((location.hash||'#plan').replace('#','') || 'plan');
 }
@@ -618,8 +713,17 @@ document.addEventListener('DOMContentLoaded', ()=>{
   $('cancelBtn').addEventListener('click', closeModal);
   $('modalOverlay').addEventListener('click', (e)=>{ if(e.target.id==='modalOverlay') closeModal(); });
   $('searchBox').addEventListener('input', renderRegister);
-  ['f_package','f_adults','f_children','f_discount','f_deposit'].forEach(id=> $(id).addEventListener('input', recalcModal));
+  ['f_discount','f_deposit'].forEach(id=> $(id).addEventListener('input', recalcModal));
   $('f_earlybird').addEventListener('change', onEarlyBirdChange);
+  $('addPackageRowBtn').addEventListener('click', ()=>{
+    $('packageRows').appendChild(createPackageRowEl({package:PACKAGES[0] && PACKAGES[0].name, adults:0, children:0}));
+    updateRemoveButtons();
+    recalcModal();
+  });
+  $('addChargeRowBtn').addEventListener('click', ()=>{
+    $('chargeRows').appendChild(createChargeRowEl({label:'', amount:0}));
+    recalcModal();
+  });
   $('deleteBtn').addEventListener('click', async ()=>{
     if(!editingId) return;
     if(!confirm('Delete this booking? This cannot be undone.')) return;
@@ -630,8 +734,7 @@ document.addEventListener('DOMContentLoaded', ()=>{
     e.preventDefault();
     const fields = {
       name: $('f_name').value.trim(), phone: $('f_phone').value.trim(), room: $('f_room').value.trim(), date: $('f_date').value,
-      package: $('f_package').value, tableKey: $('f_table').value,
-      adults: $('f_adults').value, children: $('f_children').value,
+      packages: collectPackageRows(), charges: collectChargeRows(), tableKey: $('f_table').value,
       earlybird: $('f_earlybird').value, discount: $('f_discount').value,
       payment: $('f_payment').value, deposit: $('f_deposit').value,
       source: $('f_source').value.trim(), remarks: $('f_remarks').value.trim(),
