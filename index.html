@@ -127,9 +127,10 @@
   .calc-box .c-val{font-weight:700;color:var(--navy);font-size:14px}
   .modal-actions{display:flex;justify-content:space-between;margin-top:16px;gap:10px}
   .pkg-rows{display:flex;flex-direction:column;gap:8px}
-  .pkg-row{display:grid;grid-template-columns:1fr 84px 84px 26px;gap:8px;align-items:center}
-  .pkg-row-head{display:grid;grid-template-columns:1fr 84px 84px 26px;gap:8px;font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin-bottom:-2px}
-  @media (max-width:560px){.pkg-row,.pkg-row-head{grid-template-columns:1fr 60px 60px 26px}}
+  .pkg-row{display:grid;grid-template-columns:1fr 84px 84px 112px 26px;gap:8px;align-items:center}
+  .pkg-row-head{display:grid;grid-template-columns:1fr 84px 84px 112px 26px;gap:8px;font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin-bottom:-2px}
+  @media (max-width:560px){.pkg-row,.pkg-row-head{grid-template-columns:1fr 50px 50px 90px 26px}}
+  .pr-doneness:disabled{opacity:.35;background:#f2efe4}
   .pr-remove{border:1px solid var(--line);background:#fff;color:var(--red);border-radius:6px;width:26px;height:26px;font-size:15px;line-height:1;cursor:pointer}
   .pr-remove:disabled{opacity:.3;cursor:not-allowed}
   #addPackageRowBtn{margin-top:4px;padding:7px 12px;font-size:12.5px}
@@ -261,6 +262,7 @@
       <input type="search" id="searchBox" placeholder="Search guest, phone, table, package…">
       <button class="btn secondary" id="printBtn">Print / Save as PDF</button>
       <button class="btn secondary" id="exportCsvBtn">Export CSV</button>
+      <button class="btn secondary" id="exportExcelBtn">Export Excel</button>
       <button class="btn gold" id="newBookingBtn">+ New Booking</button>
     </div>
     <div class="table-scroll">
@@ -315,7 +317,7 @@
         </div>
         <div class="full">
           <label>Packages</label>
-          <div class="pkg-row-head"><span>Package</span><span>Adults</span><span>Children &gt;5</span><span></span></div>
+          <div class="pkg-row-head"><span>Package</span><span>Adults</span><span>Children &gt;5</span><span>Doneness</span><span></span></div>
           <div class="pkg-rows" id="packageRows"></div>
           <button type="button" class="btn secondary" id="addPackageRowBtn">+ Add package</button>
         </div>
@@ -410,7 +412,8 @@
 ]
 </script>
 
-<script src="firebase-config.js?v=20261223e"></script>
-<script src="main.js?v=20261223e"></script>
+<script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
+<script src="firebase-config.js?v=20261224a"></script>
+<script src="main.js?v=20261224a"></script>
 </body>
 </html>

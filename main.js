@@ -16,6 +16,8 @@ const TABLES = JSON.parse(document.getElementById('tableConfig').textContent);
 const PACKAGES = JSON.parse(document.getElementById('packageConfig').textContent);
 const EARLY_BIRD_PCT = 15;
 const CHILD_PCT = 50;
+const STEAK_PACKAGE = 'Australian Ribeye Steak';
+const DONENESS_OPTIONS = ['Rare','Medium Rare','Medium','Medium Well','Well Done'];
 
 const money = n => (Math.round((n||0)*100)/100).toLocaleString('en-US',{minimumFractionDigits:0,maximumFractionDigits:0});
 const esc = s => String(s??'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -177,7 +179,8 @@ function calcBooking(b){
     const adults = Number(l.adults)||0;
     const children = Number(l.children)||0;
     const pax = adults+children;
-    return {package: pkg?pkg.name:(l.package||''), price, adults, children, pax, gross: adults*price + children*price*(CHILD_PCT/100)};
+    const doneness = (pkg && pkg.name===STEAK_PACKAGE) ? (l.doneness||'') : '';
+    return {package: pkg?pkg.name:(l.package||''), price, adults, children, pax, doneness, gross: adults*price + children*price*(CHILD_PCT/100)};
   });
   const adultsTotal = lines.reduce((s,l)=>s+l.adults,0);
   const childrenTotal = lines.reduce((s,l)=>s+l.children,0);
@@ -194,7 +197,7 @@ function calcBooking(b){
   const distinctPrices = new Set(lines.map(l=>l.price));
   const price = distinctPrices.size===1 ? lines[0].price : null; // null = mixed packages, no single price/pax
   const chargesText = charges.filter(c=>c.amount || c.label.trim()).map(c=>`${c.label.trim()||'Charge'} ฿${money(c.amount)}`).join(', ');
-  const packagesText = lines.map(l=>`${l.package}${l.pax?` ×${l.pax}`:''}`).join(', ') + (chargesText ? ` + ${chargesText}` : '');
+  const packagesText = lines.map(l=>`${l.package}${l.doneness?` (${l.doneness})`:''}${l.pax?` ×${l.pax}`:''}`).join(', ') + (chargesText ? ` + ${chargesText}` : '');
   return {lines, adultsTotal, childrenTotal, pax, charges, chargesTotal, packagesGross, gross, discountThb, net, deposit, balance, price, packagesText};
 }
 function tableLabelFor(key){
@@ -457,6 +460,15 @@ async function renderAdmin(){
 function packageOptionsHtml(){
   return PACKAGES.map(p=>`<option value="${esc(p.name)}">${esc(p.name)} — ฿${money(p.price)}</option>`).join('');
 }
+function donenessOptionsHtml(selected){
+  return '<option value="">—</option>' + DONENESS_OPTIONS.map(d=>`<option value="${esc(d)}"${d===selected?' selected':''}>${esc(d)}</option>`).join('');
+}
+function updateDonenessVisibility(row){
+  const isSteak = row.querySelector('.pr-package').value === STEAK_PACKAGE;
+  const sel = row.querySelector('.pr-doneness');
+  sel.disabled = !isSteak;
+  if(!isSteak) sel.value = '';
+}
 function createPackageRowEl(line){
   const row = document.createElement('div');
   row.className = 'pkg-row';
@@ -464,14 +476,16 @@ function createPackageRowEl(line){
     <select class="pr-package">${packageOptionsHtml()}</select>
     <input type="number" class="pr-adults" min="0" value="${Number(line?.adults)||0}">
     <input type="number" class="pr-children" min="0" value="${Number(line?.children)||0}">
+    <select class="pr-doneness">${donenessOptionsHtml(line?.doneness||'')}</select>
     <button type="button" class="pr-remove" title="Remove package">×</button>`;
   row.querySelector('.pr-package').value = line?.package || (PACKAGES[0] && PACKAGES[0].name) || '';
+  updateDonenessVisibility(row);
   row.querySelector('.pr-remove').addEventListener('click', ()=>{
     const rows = $('packageRows');
     if(rows.children.length>1){ row.remove(); updateRemoveButtons(); recalcModal(); }
   });
-  row.querySelectorAll('input').forEach(i=> i.addEventListener('input', recalcModal));
-  row.querySelector('.pr-package').addEventListener('change', recalcModal);
+  row.querySelectorAll('input, .pr-doneness').forEach(i=> i.addEventListener('input', recalcModal));
+  row.querySelector('.pr-package').addEventListener('change', ()=>{ updateDonenessVisibility(row); recalcModal(); });
   return row;
 }
 function renderPackageRows(lines){
@@ -490,6 +504,7 @@ function collectPackageRows(){
     package: row.querySelector('.pr-package').value,
     adults: Number(row.querySelector('.pr-adults').value)||0,
     children: Number(row.querySelector('.pr-children').value)||0,
+    doneness: row.querySelector('.pr-package').value===STEAK_PACKAGE ? (row.querySelector('.pr-doneness').value||'') : '',
   }));
 }
 function createChargeRowEl(charge){
@@ -592,7 +607,7 @@ async function withBusy(fn){
 }
 async function saveBooking(fields, id){
   const packages = (Array.isArray(fields.packages) ? fields.packages : normalizePackages(fields))
-    .map(l=>({ package: l.package, adults: Number(l.adults)||0, children: Number(l.children)||0 }));
+    .map(l=>({ package: l.package, adults: Number(l.adults)||0, children: Number(l.children)||0, doneness: (l.package===STEAK_PACKAGE ? (l.doneness||'') : '') }));
   const charges = (Array.isArray(fields.charges) ? fields.charges : [])
     .map(c=>({ label: c.label||'', amount: Number(c.amount)||0 }))
     .filter(c=>c.label || c.amount);
@@ -650,6 +665,94 @@ function exportCsv(){
   a.href = url; a.download = 'christmas-dinner-sea-2026-reservations.csv';
   document.body.appendChild(a); a.click(); a.remove();
   URL.revokeObjectURL(url);
+}
+async function exportExcel(){
+  const btn = $('exportExcelBtn');
+  if(typeof ExcelJS === 'undefined'){
+    alert('Excel export needs the Excel library to load from the internet first. Check the connection and try again in a moment.');
+    return;
+  }
+  const origLabel = btn.textContent;
+  btn.disabled = true; btn.textContent = 'Preparing…';
+  try{
+    const header = ['No.','Guest / Booking Name','Contact / Phone','Room','Booking Date','Package','Adults','Children >5','Total Pax','Early Bird','Price (THB)','Discount %','Payment Status','Gross (THB)','Discount (THB)','Net (THB)','Deposit (THB)','Balance (THB)','Table','Source / Channel','Remarks'];
+    const colCount = header.length;
+    const moneyCols = new Set([11,14,15,16,17,18]);
+
+    const wb = new ExcelJS.Workbook();
+    wb.creator = 'Springfield @ Sea Resort & Spa';
+    wb.created = new Date();
+    const ws = wb.addWorksheet('Reservations', { views:[{state:'frozen', ySplit:3}] });
+
+    ws.mergeCells(1,1,1,colCount);
+    const titleCell = ws.getCell(1,1);
+    titleCell.value = 'Christmas Dinner @ Sea 2026 — Reservations Register';
+    titleCell.font = {name:'Calibri', size:16, bold:true, color:{argb:'FFFFFFFF'}};
+    titleCell.alignment = {horizontal:'center', vertical:'middle'};
+    titleCell.fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FF0B2340'}};
+    ws.getRow(1).height = 28;
+
+    ws.mergeCells(2,1,2,colCount);
+    const subCell = ws.getCell(2,1);
+    subCell.value = `Springfield @ Sea Resort & Spa · Thu 24 Dec 2026, 18:00–22:00 · Exported ${new Date().toLocaleString('en-GB')}`;
+    subCell.font = {italic:true, size:10, color:{argb:'FF6B5A2A'}};
+    subCell.alignment = {horizontal:'center'};
+    subCell.fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FFF4EFE0'}};
+
+    const headerRow = ws.getRow(3);
+    header.forEach((h,i)=>{
+      const cell = headerRow.getCell(i+1);
+      cell.value = h;
+      cell.font = {bold:true, color:{argb:'FFFFFFFF'}};
+      cell.fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FF132D52'}};
+      cell.alignment = {horizontal:'center', vertical:'middle', wrapText:true};
+      cell.border = {bottom:{style:'thin', color:{argb:'FFC9A24B'}}};
+    });
+    headerRow.height = 26;
+
+    const rows = bookings.slice().sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
+    let tGuests=0,tGross=0,tDisc=0,tNet=0,tDep=0,tBal=0,tAdults=0,tChildren=0;
+    rows.forEach((b,i)=>{
+      const c = calcBooking(b);
+      tGuests+=c.pax; tGross+=c.gross; tDisc+=c.discountThb; tNet+=c.net; tDep+=c.deposit; tBal+=c.balance;
+      tAdults+=c.adultsTotal; tChildren+=c.childrenTotal;
+      const tl = tableLabelFor(b.tableKey) || 'None table';
+      const r = ws.addRow([i+1,b.name,b.phone||'',b.room||'',b.date||'',c.packagesText,c.adultsTotal,c.childrenTotal,c.pax,(b.earlybird==='yes'?'Yes':'No'),Math.round(c.gross),b.discount||0,b.payment,Math.round(c.gross),Math.round(c.discountThb),Math.round(c.net),c.deposit,Math.round(c.balance),tl,b.source||'',b.remarks||'']);
+      const zebra = (i%2===1);
+      r.eachCell((cell, colNum)=>{
+        cell.alignment = {vertical:'middle', wrapText: colNum===6||colNum===21};
+        cell.border = {bottom:{style:'hair', color:{argb:'FFE4DCC5'}}};
+        if(zebra) cell.fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FFFAF2DE'}};
+        if(moneyCols.has(colNum)) cell.numFmt = '"฿"#,##0';
+        if(colNum===12) cell.numFmt = '0"%"';
+      });
+    });
+
+    const tRow = ws.addRow(['','Totals ('+rows.length+' bookings)','','','','',tAdults,tChildren,tGuests,'','','','',Math.round(tGross),Math.round(tDisc),Math.round(tNet),tDep,Math.round(tBal),'','','']);
+    ws.mergeCells(tRow.number,2,tRow.number,6);
+    tRow.eachCell((cell,colNum)=>{
+      cell.font = {bold:true};
+      cell.border = {top:{style:'double', color:{argb:'FFC9A24B'}}};
+      cell.fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FFF4EFE0'}};
+      if(moneyCols.has(colNum)) cell.numFmt = '"฿"#,##0';
+    });
+
+    [5,22,14,8,12,30,8,10,9,10,12,9,13,12,12,11,12,12,14,16,24].forEach((w,i)=> ws.getColumn(i+1).width = w);
+    ws.autoFilter = { from:{row:3,column:1}, to:{row:3,column:colCount} };
+
+    const buf = await wb.xlsx.writeBuffer();
+    const blob = new Blob([buf], {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = `christmas-dinner-sea-2026-reservations-${todayStr()}.xlsx`;
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(url);
+  } catch(err){
+    console.error(err);
+    alert('Could not build the Excel file: '+(err && err.message ? err.message : err));
+  } finally {
+    btn.disabled = false; btn.textContent = origLabel;
+  }
 }
 function printRegister(){
   document.body.classList.add('print-reg');
@@ -746,6 +849,7 @@ document.addEventListener('DOMContentLoaded', ()=>{
     finally{ saveBtn.disabled = false; }
   });
   $('exportCsvBtn').addEventListener('click', exportCsv);
+  $('exportExcelBtn').addEventListener('click', exportExcel);
   $('printBtn').addEventListener('click', printRegister);
   $('signOutBtn').addEventListener('click', signOut);
 
